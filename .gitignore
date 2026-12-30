@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*.key
+*.pem
+
+# Build, cache, and local state
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+__pypackages__/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+*.db
+*.sqlite
+*.sqlite3
+backend/uploads/
+backend/data/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
