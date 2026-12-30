@@ -1,0 +1,736 @@
+rules_version = '2';
+
+// ===============================================================
+// STUDYMATE AI — Cloud Firestore Security Rules (Prototype)
+// ===============================================================
+// Assumed Data Model
+//
+// Collection: profiles/{userId}
+//   Document ID: Firebase Auth UID (userId)
+//   Fields:
+//     - id: string (optional, immutable, <= 128 chars)
+//     - email: string (required, valid email format, <= 255 chars)
+//     - full_name: string (required, 1..255 chars)
+//     - role: string (optional on create defaulting to 'student', immutable, must be 'student'; 'admin' forbidden)
+//     - avatar_url: string|null (optional, <= 2048 chars, http/https if non-empty)
+//     - theme: string (optional, enum ['light', 'dark'])
+//     - onboarding_completed: bool (optional)
+//     - notification_prefs: map (optional, <= 20 keys)
+//     - created_at: timestamp|ISO string (optional, immutable)
+//     - updated_at: timestamp|ISO string (optional)
+//   NOTE: password_hash is explicitly disallowed in Firestore.
+//
+// Collection: academic_profiles/{docId}
+//   Document ID: userId or UUID with user_id == request.auth.uid
+//   Fields: id, user_id (required, immutable), education_level, institution_name,
+//           class_or_program, exam_category, strong_subjects (list<=100),
+//           weak_subjects (list<=100), academic_goals (<=5000), created_at, updated_at
+//
+// Collection: study_preferences/{docId}
+//   Document ID: userId or UUID with user_id == request.auth.uid
+//   Fields: id, user_id (required, immutable), available_days (list<=7),
+//           weekly_holidays (list<=7), daily_study_hours (0..24),
+//           preferred_study_time, preferred_session_minutes (1..480),
+//           break_duration_minutes (0..180), daily_focus_goal_minutes (0..1440),
+//           created_at, updated_at
+//
+// User-Owned Collections (all require user_id == request.auth.uid):
+//   - subjects/{docId}
+//   - syllabus_uploads/{docId}
+//   - syllabus_topics/{docId}
+//   - exams/{docId}
+//   - study_plans/{docId}
+//   - timetable_versions/{docId}
+//   - study_sessions/{docId}
+//   - session_logs/{docId}
+//   - quiz_attempts/{docId}
+//   - quiz_questions/{docId}
+//   - revision_records/{docId}
+//   - learning_analytics/{docId}
+//   - ai_conversations/{docId}
+//   - study_materials/{docId}
+//   - notifications/{docId}
+//   - achievements/{docId}
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() &&
+        resource.data.user_id is string &&
+        resource.data.user_id == request.auth.uid;
+    }
+
+    function isDocOwnerOrKeyedOwner(docId) {
+      return isAuthenticated() && (
+        ('user_id' in resource.data && resource.data.user_id == request.auth.uid) ||
+        (!('user_id' in resource.data) && request.auth.uid == docId)
+      );
+    }
+
+    function incomingUserIdMatchesAuth() {
+      return isAuthenticated() &&
+        request.resource.data.user_id is string &&
+        request.resource.data.user_id.size() > 0 &&
+        request.resource.data.user_id.size() <= 128 &&
+        request.resource.data.user_id == request.auth.uid;
+    }
+
+    function userIdUnchanged() {
+      return request.resource.data.user_id == resource.data.user_id;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 255 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] == '' ||
+        (data[field] is string &&
+         data[field].size() <= 2048 &&
+         (data[field].matches("^https://.*") || data[field].matches("^http://.*")));
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalStr(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    function isValidOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isValidOptionalMap(data, field, maxKeys) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is map && data[field].keys().size() <= maxKeys);
+    }
+
+    function isValidDateValue(val) {
+      return val is timestamp ||
+        (val is string && val.size() >= 8 && val.size() <= 40);
+    }
+
+    function isValidOptionalDate(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidDateValue(data[field]);
+    }
+
+    function isValidOptionalScopedPath(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] == '' ||
+        (data[field] is string &&
+         data[field].size() <= 1024 &&
+         data[field].matches("^users/" + request.auth.uid + "/.*"));
+    }
+
+    function isImmutableMetaSafe() {
+      return areImmutableFieldsUnchanged(['id', 'user_id', 'created_at']);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidProfile(data, userId) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'email', 'full_name', 'role', 'avatar_url',
+               'theme', 'onboarding_completed', 'notification_prefs',
+               'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['email', 'full_name']) &&
+             (!('id' in data) || data.id == userId) &&
+             isValidEmail(data.email) &&
+             isValidStr(data.full_name, 1, 255) &&
+             (!('role' in data) || data.role == 'student') &&
+             isValidOptionalUrl(data, 'avatar_url') &&
+             (!('theme' in data) || data.theme in ['light', 'dark']) &&
+             isValidOptionalBool(data, 'onboarding_completed') &&
+             isValidOptionalMap(data, 'notification_prefs', 20) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidAcademicProfile(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'education_level', 'institution_name',
+               'class_or_program', 'exam_category', 'strong_subjects',
+               'weak_subjects', 'academic_goals', 'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'education_level', 32) &&
+             isValidOptionalStr(data, 'institution_name', 255) &&
+             isValidOptionalStr(data, 'class_or_program', 255) &&
+             isValidOptionalStr(data, 'exam_category', 255) &&
+             isValidOptionalList(data, 'strong_subjects', 100) &&
+             isValidOptionalList(data, 'weak_subjects', 100) &&
+             isValidOptionalStr(data, 'academic_goals', 5000) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidStudyPreferences(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'available_days', 'weekly_holidays',
+               'daily_study_hours', 'preferred_study_time',
+               'preferred_session_minutes', 'break_duration_minutes',
+               'daily_focus_goal_minutes', 'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalList(data, 'available_days', 7) &&
+             isValidOptionalList(data, 'weekly_holidays', 7) &&
+             isValidOptionalNumberRange(data, 'daily_study_hours', 0, 24) &&
+             isValidOptionalStr(data, 'preferred_study_time', 32) &&
+             isValidOptionalNumberRange(data, 'preferred_session_minutes', 1, 480) &&
+             isValidOptionalNumberRange(data, 'break_duration_minutes', 0, 180) &&
+             isValidOptionalNumberRange(data, 'daily_focus_goal_minutes', 0, 1440) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidSubject(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'name', 'code', 'color', 'difficulty',
+               'is_strong', 'is_weak', 'target_hours', 'description',
+               'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'name']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidStr(data.name, 1, 255) &&
+             isValidOptionalStr(data, 'code', 64) &&
+             isValidOptionalStr(data, 'color', 32) &&
+             isValidOptionalNumberRange(data, 'difficulty', 1, 5) &&
+             isValidOptionalBool(data, 'is_strong') &&
+             isValidOptionalBool(data, 'is_weak') &&
+             isValidOptionalNumberRange(data, 'target_hours', 0, 10000) &&
+             isValidOptionalStr(data, 'description', 5000) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidSyllabusUpload(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'filename', 'file_hash', 'storage_path',
+               'page_count', 'char_count', 'extraction_method', 'status',
+               'extracted_json', 'created_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'filename', 'file_hash']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidStr(data.filename, 1, 255) &&
+             isValidStr(data.file_hash, 1, 128) &&
+             isValidOptionalScopedPath(data, 'storage_path') &&
+             isValidOptionalNumberRange(data, 'page_count', 0, 5000) &&
+             isValidOptionalNumberRange(data, 'char_count', 0, 50000000) &&
+             isValidOptionalStr(data, 'extraction_method', 32) &&
+             isValidOptionalStr(data, 'status', 32) &&
+             isValidOptionalMap(data, 'extracted_json', 100) &&
+             isValidOptionalDate(data, 'created_at');
+    }
+
+    function isValidSyllabusTopic(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'subject_id', 'parent_id', 'unit_name',
+               'title', 'description', 'difficulty', 'importance',
+               'estimated_minutes', 'completed_minutes', 'status',
+               'confidence', 'source', 'order_index', 'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'subject_id', 'title']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidStr(data.subject_id, 1, 128) &&
+             isValidOptionalStr(data, 'parent_id', 128) &&
+             isValidOptionalStr(data, 'unit_name', 255) &&
+             isValidStr(data.title, 1, 255) &&
+             isValidOptionalStr(data, 'description', 10000) &&
+             isValidOptionalNumberRange(data, 'difficulty', 1, 5) &&
+             isValidOptionalNumberRange(data, 'importance', 1, 5) &&
+             isValidOptionalNumberRange(data, 'estimated_minutes', 0, 100000) &&
+             isValidOptionalNumberRange(data, 'completed_minutes', 0, 100000) &&
+             (!('status' in data) || data.status in ['pending', 'in_progress', 'completed', 'needs_revision']) &&
+             isValidOptionalNumberRange(data, 'confidence', 1, 5) &&
+             isValidOptionalStr(data, 'source', 32) &&
+             isValidOptionalNumberRange(data, 'order_index', 0, 100000) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidExam(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'subject_id', 'title', 'exam_date',
+               'exam_type', 'weightage', 'notes', 'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'title', 'exam_date']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'subject_id', 128) &&
+             isValidStr(data.title, 1, 255) &&
+             isValidDateValue(data.exam_date) &&
+             isValidOptionalStr(data, 'exam_type', 32) &&
+             isValidOptionalNumberRange(data, 'weightage', 0, 100) &&
+             isValidOptionalStr(data, 'notes', 5000) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidStudyPlan(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'title', 'start_date', 'end_date',
+               'status', 'version', 'has_conflicts', 'conflict_summary',
+               'generation_notes', 'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'title', 'start_date', 'end_date']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidStr(data.title, 1, 255) &&
+             isValidDateValue(data.start_date) &&
+             isValidDateValue(data.end_date) &&
+             isValidOptionalStr(data, 'status', 32) &&
+             isValidOptionalNumberRange(data, 'version', 1, 100000) &&
+             isValidOptionalBool(data, 'has_conflicts') &&
+             isValidOptionalList(data, 'conflict_summary', 200) &&
+             isValidOptionalStr(data, 'generation_notes', 10000) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidTimetableVersion(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'plan_id', 'version_number', 'reason',
+               'change_summary', 'sessions_snapshot', 'created_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'plan_id', 'version_number', 'reason']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidStr(data.plan_id, 1, 128) &&
+             isValidOptionalNumberRange(data, 'version_number', 1, 100000) &&
+             isValidStr(data.reason, 1, 2000) &&
+             isValidOptionalList(data, 'change_summary', 200) &&
+             isValidOptionalList(data, 'sessions_snapshot', 1000) &&
+             isValidOptionalDate(data, 'created_at');
+    }
+
+    function isValidStudySession(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'plan_id', 'subject_id', 'topic_id',
+               'title', 'session_type', 'scheduled_date', 'start_time',
+               'end_time', 'duration_minutes', 'actual_minutes',
+               'priority_score', 'status', 'is_custom', 'notes',
+               'rescheduled_from', 'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'title', 'scheduled_date', 'duration_minutes']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'plan_id', 128) &&
+             isValidOptionalStr(data, 'subject_id', 128) &&
+             isValidOptionalStr(data, 'topic_id', 128) &&
+             isValidStr(data.title, 1, 255) &&
+             isValidOptionalStr(data, 'session_type', 32) &&
+             isValidDateValue(data.scheduled_date) &&
+             isValidOptionalStr(data, 'start_time', 16) &&
+             isValidOptionalStr(data, 'end_time', 16) &&
+             (data.duration_minutes is number && data.duration_minutes >= 1 && data.duration_minutes <= 1440) &&
+             isValidOptionalNumberRange(data, 'actual_minutes', 0, 1440) &&
+             isValidOptionalNumberRange(data, 'priority_score', 0, 1000) &&
+             isValidOptionalStr(data, 'status', 32) &&
+             isValidOptionalBool(data, 'is_custom') &&
+             isValidOptionalStr(data, 'notes', 5000) &&
+             isValidOptionalDate(data, 'rescheduled_from') &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidSessionLog(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'session_id', 'subject_id', 'topic_id',
+               'mode', 'duration_minutes', 'focus_rating', 'notes', 'completed_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'duration_minutes']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'session_id', 128) &&
+             isValidOptionalStr(data, 'subject_id', 128) &&
+             isValidOptionalStr(data, 'topic_id', 128) &&
+             isValidOptionalStr(data, 'mode', 32) &&
+             (data.duration_minutes is number && data.duration_minutes >= 1 && data.duration_minutes <= 1440) &&
+             isValidOptionalNumberRange(data, 'focus_rating', 1, 5) &&
+             isValidOptionalStr(data, 'notes', 5000) &&
+             isValidOptionalDate(data, 'completed_at');
+    }
+
+    function isValidQuizAttempt(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'subject_id', 'topic_id', 'title',
+               'difficulty', 'source', 'total_questions', 'correct_answers',
+               'score_percentage', 'status', 'ai_feedback', 'started_at',
+               'completed_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'title']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'subject_id', 128) &&
+             isValidOptionalStr(data, 'topic_id', 128) &&
+             isValidStr(data.title, 1, 255) &&
+             isValidOptionalStr(data, 'difficulty', 32) &&
+             isValidOptionalStr(data, 'source', 32) &&
+             isValidOptionalNumberRange(data, 'total_questions', 0, 500) &&
+             isValidOptionalNumberRange(data, 'correct_answers', 0, 500) &&
+             isValidOptionalNumberRange(data, 'score_percentage', 0, 100) &&
+             isValidOptionalStr(data, 'status', 32) &&
+             isValidOptionalStr(data, 'ai_feedback', 20000) &&
+             isValidOptionalDate(data, 'started_at') &&
+             isValidOptionalDate(data, 'completed_at');
+    }
+
+    function isValidQuizQuestion(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'attempt_id', 'user_id', 'question_type', 'question_text',
+               'options', 'correct_answer', 'user_answer', 'is_correct',
+               'explanation', 'ai_evaluation', 'order_index'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'attempt_id', 'question_text']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidStr(data.attempt_id, 1, 128) &&
+             isValidOptionalStr(data, 'question_type', 32) &&
+             isValidStr(data.question_text, 1, 10000) &&
+             isValidOptionalList(data, 'options', 20) &&
+             isValidOptionalStr(data, 'correct_answer', 5000) &&
+             isValidOptionalStr(data, 'user_answer', 5000) &&
+             isValidOptionalBool(data, 'is_correct') &&
+             isValidOptionalStr(data, 'explanation', 10000) &&
+             isValidOptionalStr(data, 'ai_evaluation', 10000) &&
+             isValidOptionalNumberRange(data, 'order_index', 0, 10000);
+    }
+
+    function isValidRevisionRecord(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'subject_id', 'topic_id', 'revision_number',
+               'interval_days', 'ease_factor', 'next_review_date',
+               'last_reviewed_at', 'last_quality', 'status',
+               'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'topic_id']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'subject_id', 128) &&
+             isValidStr(data.topic_id, 1, 128) &&
+             isValidOptionalNumberRange(data, 'revision_number', 0, 10000) &&
+             isValidOptionalNumberRange(data, 'interval_days', 0, 36500) &&
+             isValidOptionalNumberRange(data, 'ease_factor', 1.0, 10.0) &&
+             isValidOptionalDate(data, 'next_review_date') &&
+             isValidOptionalDate(data, 'last_reviewed_at') &&
+             isValidOptionalNumberRange(data, 'last_quality', 0, 5) &&
+             isValidOptionalStr(data, 'status', 32) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidLearningAnalytics(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'metric_date', 'study_minutes',
+               'sessions_completed', 'sessions_missed', 'revisions_completed',
+               'quizzes_taken', 'avg_quiz_score', 'focus_score', 'created_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'metric_date']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidDateValue(data.metric_date) &&
+             isValidOptionalNumberRange(data, 'study_minutes', 0, 1440) &&
+             isValidOptionalNumberRange(data, 'sessions_completed', 0, 1000) &&
+             isValidOptionalNumberRange(data, 'sessions_missed', 0, 1000) &&
+             isValidOptionalNumberRange(data, 'revisions_completed', 0, 1000) &&
+             isValidOptionalNumberRange(data, 'quizzes_taken', 0, 1000) &&
+             isValidOptionalNumberRange(data, 'avg_quiz_score', 0, 100) &&
+             isValidOptionalNumberRange(data, 'focus_score', 0, 100) &&
+             isValidOptionalDate(data, 'created_at');
+    }
+
+    function isValidAIConversation(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'subject_id', 'topic_id', 'title',
+               'explanation_level', 'messages', 'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'subject_id', 128) &&
+             isValidOptionalStr(data, 'topic_id', 128) &&
+             isValidOptionalStr(data, 'title', 255) &&
+             isValidOptionalStr(data, 'explanation_level', 32) &&
+             isValidOptionalList(data, 'messages', 500) &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidStudyMaterial(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'subject_id', 'topic_id', 'material_type',
+               'title', 'content', 'is_ai_generated', 'created_at', 'updated_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'material_type', 'title']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'subject_id', 128) &&
+             isValidOptionalStr(data, 'topic_id', 128) &&
+             isValidStr(data.material_type, 1, 32) &&
+             isValidStr(data.title, 1, 255) &&
+             isValidOptionalMap(data, 'content', 100) &&
+             isValidOptionalBool(data, 'is_ai_generated') &&
+             isValidOptionalDate(data, 'created_at') &&
+             isValidOptionalDate(data, 'updated_at');
+    }
+
+    function isValidNotification(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'notification_type', 'title', 'message',
+               'is_read', 'metadata', 'created_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'title', 'message']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidOptionalStr(data, 'notification_type', 64) &&
+             isValidStr(data.title, 1, 255) &&
+             isValidStr(data.message, 1, 5000) &&
+             isValidOptionalBool(data, 'is_read') &&
+             isValidOptionalMap(data, 'metadata', 50) &&
+             isValidOptionalDate(data, 'created_at');
+    }
+
+    function isValidAchievement(data) {
+      return hasOnlyAllowedFields(data, [
+               'id', 'user_id', 'code', 'title', 'description',
+               'icon', 'unlocked_at'
+             ]) &&
+             hasRequiredFields(data, ['user_id', 'code', 'title', 'description']) &&
+             isValidOptionalStr(data, 'id', 128) &&
+             isValidStr(data.code, 1, 64) &&
+             isValidStr(data.title, 1, 255) &&
+             isValidStr(data.description, 1, 2000) &&
+             isValidOptionalStr(data, 'icon', 64) &&
+             isValidOptionalDate(data, 'unlocked_at');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Profiles (strictly owner-only to protect PII such as email)
+    match /profiles/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidProfile(request.resource.data, userId) &&
+                       (!('role' in request.resource.data) || request.resource.data.role == 'student');
+      allow update: if isOwner(userId) &&
+                       isValidProfile(request.resource.data, userId) &&
+                       areImmutableFieldsUnchanged(['id', 'created_at']) &&
+                       ((!('role' in resource.data) && (!('role' in request.resource.data) || request.resource.data.role == 'student')) ||
+                        ('role' in resource.data && request.resource.data.role == resource.data.role && request.resource.data.role == 'student'));
+      allow delete: if false;
+    }
+
+    // Academic profiles (keyed by userId or docId with user_id)
+    match /academic_profiles/{docId} {
+      allow read: if isDocOwnerOrKeyedOwner(docId);
+      allow create: if incomingUserIdMatchesAuth() && isValidAcademicProfile(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidAcademicProfile(request.resource.data);
+      allow delete: if isDocOwnerOrKeyedOwner(docId);
+    }
+
+    // Study preferences (keyed by userId or docId with user_id)
+    match /study_preferences/{docId} {
+      allow read: if isDocOwnerOrKeyedOwner(docId);
+      allow create: if incomingUserIdMatchesAuth() && isValidStudyPreferences(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidStudyPreferences(request.resource.data);
+      allow delete: if isDocOwnerOrKeyedOwner(docId);
+    }
+
+    // Subjects
+    match /subjects/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidSubject(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidSubject(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Syllabus uploads
+    match /syllabus_uploads/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidSyllabusUpload(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidSyllabusUpload(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Syllabus topics
+    match /syllabus_topics/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidSyllabusTopic(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidSyllabusTopic(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Exams
+    match /exams/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidExam(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidExam(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Study plans
+    match /study_plans/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidStudyPlan(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidStudyPlan(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Timetable versions
+    match /timetable_versions/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidTimetableVersion(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidTimetableVersion(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Study sessions
+    match /study_sessions/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidStudySession(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidStudySession(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Session logs
+    match /session_logs/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidSessionLog(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidSessionLog(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Quiz attempts
+    match /quiz_attempts/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidQuizAttempt(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidQuizAttempt(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Quiz questions
+    match /quiz_questions/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidQuizQuestion(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidQuizQuestion(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Revision records
+    match /revision_records/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidRevisionRecord(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidRevisionRecord(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Learning analytics
+    match /learning_analytics/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidLearningAnalytics(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidLearningAnalytics(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // AI conversations
+    match /ai_conversations/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidAIConversation(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidAIConversation(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Study materials
+    match /study_materials/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidStudyMaterial(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidStudyMaterial(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Notifications
+    match /notifications/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidNotification(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidNotification(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Achievements
+    match /achievements/{docId} {
+      allow read: if isDocOwner();
+      allow create: if incomingUserIdMatchesAuth() && isValidAchievement(request.resource.data);
+      allow update: if isDocOwner() && incomingUserIdMatchesAuth() && userIdUnchanged() &&
+                       isImmutableMetaSafe() && isValidAchievement(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
