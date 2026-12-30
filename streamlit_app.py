@@ -169,14 +169,21 @@ st.markdown(
 
 
 def _mirror_to_firestore(collection: str, obj) -> None:
-    """Best-effort mirror of user-owned records to Cloud Firestore when configured."""
+    """Mirror user-owned records to Cloud Firestore when Firebase is configured."""
+    settings = get_settings()
+    if not settings.firebase_configured:
+        return
     fs = get_firestore_client()
     if fs is None:
-        return
+        raise RuntimeError("Firestore is configured but could not be initialized")
     try:
-        fs.collection(collection).document(str(obj.id)).set(model_to_firestore_doc(obj), merge=True)
-    except Exception:
-        pass
+        doc = model_to_firestore_doc(obj)
+        user_id = getattr(obj, "user_id", None)
+        if collection != "profiles" and user_id:
+            doc["user_id"] = str(user_id)
+        fs.collection(collection).document(str(obj.id)).set(doc, merge=True)
+    except Exception as exc:
+        raise RuntimeError(f"Firestore write failed for {collection}") from exc
 
 
 def _upsert_daily_analytics(db, user_id: str, d: date, add_minutes=0, add_completed=0, add_missed=0, add_rev=0):
@@ -276,11 +283,9 @@ def render_auth_screen() -> None:
                             uid = fb["localId"]
                             user = _ensure_local_profile(db, uid, email, fb.get("displayName") or email.split("@")[0])
                         else:
-                            user = db.query(Profile).filter(Profile.email == email.lower().strip()).first()
-                            if not user or not verify_password(password, user.password_hash):
-                                db.close()
-                                st.error("Invalid email or password.")
-                                return
+                            db.close()
+                            st.error("Firebase Authentication is required. Configure FIREBASE_WEB_API_KEY in Streamlit Secrets.")
+                            return
                         st.session_state["user_id"] = user.id
                         st.session_state["user_email"] = user.email
                         st.session_state["user_name"] = user.full_name
@@ -307,15 +312,9 @@ def render_auth_screen() -> None:
                             uid = fb["localId"]
                             user = _ensure_local_profile(db, uid, email, full_name)
                         else:
-                            existing = db.query(Profile).filter(Profile.email == email.lower().strip()).first()
-                            if existing:
-                                db.close()
-                                st.error("An account with this email already exists.")
-                                return
-                            import uuid
-                            user = _ensure_local_profile(
-                                db, str(uuid.uuid4()), email, full_name, password_hash=hash_password(password)
-                            )
+                            db.close()
+                            st.error("Firebase Authentication is required. Configure FIREBASE_WEB_API_KEY in Streamlit Secrets.")
+                            return
                         st.session_state["user_id"] = user.id
                         st.session_state["user_email"] = user.email
                         st.session_state["user_name"] = user.full_name

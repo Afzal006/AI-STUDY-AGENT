@@ -1,7 +1,7 @@
 # STUDYMATE AI: Streamlit API and Credential Configuration Report
 
 **Audit scope:** complete project checkout, excluding `.venv`, `node_modules`, `.git`, caches, and generated build folders.  
-**Status:** **Not deployment-ready.** Required secrets are not present in the repository, and the checkout is missing the `backend/app` package imported by `streamlit_app.py`.
+**Status:** **Not deployment-ready.** The `backend/app` package has been restored, but required Firebase/Gemini secrets are not present in this checkout and real Firebase operations cannot be verified locally.
 
 No secret values are reproduced in this report.
 
@@ -48,7 +48,7 @@ The application loads top-level Streamlit secrets into `os.environ` in `streamli
 6. The database URL is empty. The application can only use a database fallback if the missing backend modules implement that fallback.
 7. The Firebase project alias is a placeholder.
 8. `firebase.json` targets `frontend/dist`, but no `frontend` directory or build output exists in this checkout.
-9. `streamlit_app.py` imports `backend/app`, but no `backend` directory exists in this checkout. Deployment cannot succeed until this missing application code is restored or imports are corrected.
+9. Firebase and Gemini integration booleans are currently false in this checkout because no real deployment credentials are configured.
 10. README describes Supabase/FastAPI/Vite/Render/Vercel architecture that is not present in this checkout. Supabase references are stale for the Streamlit/Firebase goal.
 11. The repository's ignore rules were stored as `.gitignore.txt`, so Git did not recognize them. A root `.gitignore` has now been added.
 12. No real service-account JSON or private key is tracked.
