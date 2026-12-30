@@ -812,7 +812,7 @@ def page_subjects(db, user: Profile) -> None:
 def page_assistant(db, user: Profile) -> None:
     st.title("🤖 AI Study Assistant (Gemini Tutor)")
     if not gemini_client.is_configured:
-        st.warning("Configure `GEMINI_API_KEY` and `GEMINI_MODEL` in Streamlit Secrets (or `backend/.env`) to enable live Gemini AI tutoring.")
+        st.warning("Configure `GEMINI_API_KEY` and `GEMINI_MODEL` in Streamlit Secrets to enable live Gemini AI tutoring.")
     subjects = db.query(Subject).filter(Subject.user_id == user.id).all()
     topics = db.query(SyllabusTopic).filter(SyllabusTopic.user_id == user.id).all()
 

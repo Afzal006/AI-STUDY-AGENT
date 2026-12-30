@@ -2,7 +2,9 @@
 
 **Your Personal AI. Your Smarter Learning Journey.**
 
-STUDYMATE AI is a full-stack, AI-powered personal study planning and adaptive learning platform designed for school students, college students, university students, and competitive examination aspirants.
+This repository currently contains a Streamlit entry point, Firebase configuration templates/rules, deployment dependency declarations, and a credential audit. The entry point is intended to provide an AI-powered study planning and tutoring application for Streamlit Community Cloud.
+
+> **Current repository status:** `streamlit_app.py` imports `backend/app`, but that package is not present in this checkout. Restore the missing backend source or correct the imports before deploying. No real API credentials are included in this repository.
 
 ## Key Features
 
@@ -18,73 +20,36 @@ STUDYMATE AI is a full-stack, AI-powered personal study planning and adaptive le
 - **Focus & Productivity Mode**: Pomodoro and custom study timer with breaks, daily focus goals, streaks, and verified actual duration tracking.
 - **Dashboard, Analytics, Notifications & Achievements**: Real database-backed Recharts analytics, meaningful empty states, customizable notifications, and milestone-driven achievements.
 
-## Project Structure
+## Current Project Structure
 
 ```text
 STUDYMATE-AI/
-├── frontend/          # React + Vite + TypeScript + Tailwind CSS + Recharts
-│   └── src/
-│       ├── components/
-│       ├── context/
-│       ├── layouts/
-│       ├── pages/
-│       ├── services/
-│       ├── types/
-│       └── utils/
-├── backend/           # FastAPI + SQLAlchemy + Pydantic + Gemini + PyMuPDF + ML
-│   └── app/
-│       ├── ai/
-│       ├── api/
-│       ├── core/
-│       ├── ml/
-│       ├── models/
-│       ├── planner/
-│       ├── schemas/
-│       ├── services/
-│       └── tests/
-├── database/          # Supabase PostgreSQL schema, migrations, and optional seed
-│   └── migrations/
-├── docs/              # Architecture, setup, and API documentation
+├── .streamlit/
+│   └── secrets.toml.example
+├── docs/
+│   └── STREAMLIT_API_CONFIGURATION_REPORT.md
+├── streamlit_app.py
+├── requirements.txt
+├── firebase.json
+├── firestore.rules
+├── storage.rules
+├── firestore.indexes.json
 ├── .env.example
 └── .gitignore
 ```
 
-## Quick Start (Local Development)
+## Configuration
 
-### 1. Backend
+Before running or deploying, follow [docs/STREAMLIT_API_CONFIGURATION_REPORT.md](docs/STREAMLIT_API_CONFIGURATION_REPORT.md). Never commit `.env` or `.streamlit/secrets.toml`.
 
-```bash
-cd STUDYMATE-AI/backend
+For local Streamlit testing:
+
+```powershell
 python -m venv .venv
-# Windows PowerShell:
 .venv\Scripts\Activate.ps1
-# macOS/Linux:
-# source .venv/bin/activate
-
 pip install -r requirements.txt
-# Optional: create .env from ../.env.example and add GEMINI_API_KEY / SUPABASE_*
-uvicorn app.main:app --reload --port 8000
+Copy-Item .streamlit\secrets.toml.example .streamlit\secrets.toml
+streamlit run streamlit_app.py
 ```
 
-API docs will be available at `http://localhost:8000/docs`.
-
-### 2. Frontend
-
-```bash
-cd STUDYMATE-AI/frontend
-npm install
-npm run dev
-```
-
-Open `http://localhost:5173`.
-
-### 3. Run Automated Tests
-
-```bash
-cd STUDYMATE-AI/backend
-pytest -v
-```
-
-### 4. Production Deployment (Vercel + Render + Supabase)
-
-See [docs/setup.md](docs/setup.md) for full Supabase migration, Render backend, and Vercel frontend deployment instructions.
+Replace the example values in `.streamlit/secrets.toml` with real credentials. Do not commit that file.
